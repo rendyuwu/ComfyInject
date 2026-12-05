@@ -597,7 +597,9 @@ async function sendViaDirect({ messages, signal, timeoutMs, maxTokens }) {
     const { system, messages: turns } = toAnthropicMessages(messages);
 
     // Deliberately no cache_control: see the function comment.
-    const body = { model, max_tokens: maxTokens, messages: turns };
+    // `stream: false` is explicit because some gateways stream by default, and
+    // this transport parses one aggregated JSON body rather than SSE frames.
+    const body = { model, max_tokens: maxTokens, messages: turns, stream: false };
     if (system) body.system = system;
 
     const useProxy = !!settings.prompter_direct_cors_proxy;
