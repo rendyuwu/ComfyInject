@@ -1,11 +1,18 @@
 // Single dispatch point for the dedicated prompter call.
 //
-// Two transports, picked automatically:
+// Three transports:
 //   profile     — a SillyTavern Connection Profile, via ConnectionManagerRequestService.
 //                 Model, endpoint and API key all live in the profile, so ComfyInject
 //                 stores a profile id and never touches a credential.
 //   generateRaw — the currently selected main API, used when the Connection Manager
 //                 is disabled or no profile is selected.
+//   direct      — an Anthropic-compatible Messages API call made by the browser with
+//                 its own base URL, model and key. It never goes through SillyTavern's
+//                 main connection or presets, and it sends no cache breakpoint.
+//
+// profile and generateRaw are picked automatically as before; direct is selected
+// explicitly by the user and never falls back, because falling back would
+// reintroduce the prompt-cache writes it exists to avoid.
 //
 // Structured output is requested through SillyTavern's own `json_schema` payload
 // field rather than a raw OpenAI `response_format`: core translates it per backend
@@ -16,6 +23,7 @@
 // both modes, which is what makes a mid-flight degrade work without rebuilding it.
 
 import { MODULE_NAME, DEFAULT_PROMPTER_USER_TURN } from "../../settings.js";
+import { fetchWithTimeout } from "../http.js";
 import { substituteTrimmed } from "../macros.js";
 import { debugLog, warnLog } from "./log.js";
 import { DIRECTIVE_SCHEMA, SCHEMA_NAME, toStrictJsonSchema } from "./schema.js";
@@ -23,6 +31,9 @@ import { DIRECTIVE_SCHEMA, SCHEMA_NAME, toStrictJsonSchema } from "./schema.js";
 // Profiles that have already refused schema-constrained output, so a session does
 // not keep paying for the same rejected request. Keyed by transport and profile id.
 const nativeRefused = new Set();
+
+// Required by the Anthropic Messages API; gateways mirror it.
+const ANTHROPIC_VERSION = "2023-06-01";
 
 /** @returns {any} */
 function ctx() {
@@ -108,11 +119,23 @@ export function isTimeoutError(error) {
 
 /**
  * Describes which transport the next prompter call will use, and why.
- * @returns {{transport: "profile" | "generateRaw", profileId: string, reason: string}}
+ * @returns {{transport: "profile" | "generateRaw" | "direct", profileId: string, reason: string}}
  */
 export function getTransportInfo() {
     const context = ctx();
     const settings = getSettings();
+
+    if (settings.prompter_transport === "direct") {
+        const url = String(settings.prompter_direct_url || "").trim();
+        const model = String(settings.prompter_direct_model || "").trim();
+        const configReason = !url
+            ? "Direct transport is selected, but the endpoint URL is empty."
+            : !model
+                ? "Direct transport is selected, but the model is empty."
+                : "";
+        return { transport: "direct", profileId: "", reason: configReason };
+    }
+
     const profileId = String(settings.prompter_profile_id || "").trim();
     const service = context.ConnectionManagerRequestService;
     const disabled = !!context.extensionSettings?.disabledExtensions?.includes("connection-manager");
@@ -130,12 +153,13 @@ export function getTransportInfo() {
 }
 
 /**
- * generateRaw offers no abort signal, so the UI must not render a Stop control
- * on that path.
+ * Only generateRaw lacks an abort signal, so the UI must not render a Stop
+ * control on that path. profile and direct can both be cancelled.
  * @returns {boolean}
  */
 export function canAbortPrompter() {
-    return getTransportInfo().transport === "profile";
+    const transport = getTransportInfo().transport;
+    return transport === "profile" || transport === "direct";
 }
 
 /**
@@ -149,6 +173,9 @@ export function getPrefillStatus() {
     const prefill = String(settings.prompter_prefill ?? "").trim();
     if (!prefill) return { active: false, reason: "" };
 
+    if (getTransportInfo().transport === "direct") {
+        return { active: false, reason: "Not sent: the Anthropic-compatible transport has no prefill parameter." };
+    }
     if (getTransportInfo().transport === "profile") {
         return { active: false, reason: "Not sent: the Connection Profile transport has no prefill parameter. It only applies when no profile is selected." };
     }
@@ -189,6 +216,7 @@ export function nativeSchemaLikely() {
     if (settings.prompter_structured_mode === "json") return false;
 
     const { transport, profileId } = getTransportInfo();
+    if (transport === "direct") return false;
     if (transport !== "profile") return !nativeRefused.has("generateRaw");
 
     if (nativeRefused.has(`profile:${profileId}`)) return false;
@@ -368,6 +396,175 @@ async function sendViaProfile({ messages, profileId, wantNative, signal, timeout
 }
 
 /**
+ * Normalises what the user typed into the full Messages endpoint.
+ * Accepts https://host, https://host/v1, or the full .../v1/messages.
+ * @param {string} base
+ * @returns {string}
+ */
+function directMessagesUrl(base) {
+    const trimmed = String(base || "").trim().replace(/\/+$/, "");
+    if (!trimmed) return "";
+    if (/\/v1\/messages$/.test(trimmed)) return trimmed;
+    if (/\/v1$/.test(trimmed)) return `${trimmed}/messages`;
+    return `${trimmed}/v1/messages`;
+}
+
+/**
+ * Anthropic takes the system prompt as a top-level field and only user/assistant
+ * turns in `messages`. The caller's withUserTurn() already guarantees a user turn.
+ * @param {Message[]} messages
+ * @returns {{system: string, messages: {role: string, content: string}[]}}
+ */
+function toAnthropicMessages(messages) {
+    const system = [];
+    const turns = [];
+    for (const message of messages) {
+        if (!message) continue;
+        const content = typeof message.content === "string" ? message.content : "";
+        if (message.role === "system") {
+            if (content) system.push(content);
+        } else if ((message.role === "user" || message.role === "assistant") && content) {
+            turns.push({ role: message.role, content });
+        }
+    }
+    return { system: system.join("\n\n"), messages: turns };
+}
+
+/**
+ * Sends via an Anthropic-compatible POST /v1/messages endpoint from the browser.
+ *
+ * Prompt-engineered JSON only: compatible gateways do not share one native schema
+ * field, and the schema plus a worked example already live in OUTPUT RULES, so a
+ * tools/`input_schema` call would only add a refusal path. `prompter_structured_mode`
+ * is ignored on this transport.
+ *
+ * No `cache_control` breakpoint is ever added — that omission is why the transport
+ * exists. The prompter's volatile history changes every turn, so a cache write is
+ * paid repeatedly without ever producing a read.
+ *
+ * @returns {Promise<{payload: string | object, structured: "native" | "json"}>}
+ */
+async function sendViaDirect({ messages, signal, timeoutMs, maxTokens }) {
+    const settings = getSettings();
+
+    const endpoint = directMessagesUrl(settings.prompter_direct_url);
+    if (!endpoint) {
+        throw new Error("Direct prompter endpoint URL is not configured. Set it in Dedicated Prompter → Anthropic-compatible.");
+    }
+
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(endpoint);
+    } catch (err) {
+        throw new Error(`Direct prompter endpoint URL is not a valid HTTP(S) URL: ${endpoint}`);
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new Error(`Direct prompter endpoint URL is not a valid HTTP(S) URL: ${endpoint}`);
+    }
+
+    const model = String(settings.prompter_direct_model || "").trim();
+    if (!model) {
+        throw new Error("Direct prompter model is not configured. Set it in Dedicated Prompter → Anthropic-compatible.");
+    }
+
+    // Empty is valid: a local gateway may need no credential at all.
+    const key = String(settings.prompter_direct_key || "").trim();
+    const { system, messages: turns } = toAnthropicMessages(messages);
+
+    // Deliberately no cache_control: see the function comment.
+    const body = { model, max_tokens: maxTokens, messages: turns };
+    if (system) body.system = system;
+
+    const requestHeaders = {
+        "content-type": "application/json",
+        "anthropic-version": ANTHROPIC_VERSION,
+    };
+    if (key) {
+        if (settings.prompter_direct_auth === "bearer") requestHeaders.authorization = `Bearer ${key}`;
+        else requestHeaders["x-api-key"] = key;
+    }
+
+    const useProxy = !!settings.prompter_direct_cors_proxy;
+    if (!useProxy) {
+        // Anthropic refuses browser calls without this header. Through the proxy
+        // the request is server-side, so the header would not apply.
+        requestHeaders["anthropic-dangerous-direct-browser-access"] = "true";
+    }
+
+    let target = endpoint;
+    let headers = requestHeaders;
+    if (useProxy) {
+        target = `/proxy/${endpoint}`;
+        // SillyTavern's CSRF token comes with the proxy headers; ours win on a clash.
+        headers = { ...(ctx().getRequestHeaders?.() || {}), ...requestHeaders };
+    }
+
+    // Never log the key or any message text. Blank userinfo too: a gateway that
+    // takes basic auth in the URL would otherwise leak the password to console.
+    const logUrl = new URL(parsedUrl);
+    logUrl.username = "";
+    logUrl.password = "";
+    debugLog("direct request", {
+        endpoint: logUrl.toString(),
+        proxied: useProxy,
+        model,
+        maxTokens,
+        systemChars: system.length,
+        turns: turns.map(turn => ({ role: turn.role, chars: turn.content.length })),
+    });
+
+    let response;
+    try {
+        response = await fetchWithTimeout(target, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+            signal,
+        }, timeoutMs);
+    } catch (err) {
+        if (signal?.aborted || err?.name === "TimeoutError") throw err;
+        const corsHint = useProxy
+            ? ""
+            : ". If this is a local or third-party gateway that blocks browser CORS, enable the CORS proxy option.";
+        throw new Error(`Could not reach the direct prompter endpoint ${endpoint}: ${err?.message || err}${corsHint}`);
+    }
+
+    const raw = await response.text().catch(() => "");
+    let data = null;
+    try {
+        data = JSON.parse(raw);
+    } catch (err) {
+        data = null;
+    }
+
+    if (!response.ok) {
+        const detail = String(data?.error?.message || data?.message || raw || response.statusText || "no response body")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 300);
+        const proxyHint = useProxy && response.status === 404
+            ? " If the CORS proxy is disabled, set enableCorsProxy: true in SillyTavern's config.yaml."
+            : "";
+        throw new Error(`Direct prompter request failed (${response.status}): ${detail}${proxyHint}`);
+    }
+
+    if (!data || typeof data !== "object") {
+        throw new Error(`Direct prompter returned an unreadable response: ${raw.slice(0, 300) || "empty body"}`);
+    }
+
+    const text = Array.isArray(data.content)
+        ? data.content.filter(block => block?.type === "text").map(block => block.text || "").join("")
+        : "";
+
+    debugLog("direct usage", data.usage || null);
+    if (!text.trim()) {
+        throw new Error(`Direct prompter returned no text (stop_reason: ${data.stop_reason || "unknown"}).`);
+    }
+
+    return { payload: text, structured: "json" };
+}
+
+/**
  * Sends via the active main API. generateRaw takes the same message array — on a
  * non-chat-completion backend it flattens the array itself — and accepts a
  * jsonSchema, so the fallback path is not automatically demoted to
@@ -527,9 +724,11 @@ export async function runPrompter({
         prefill: transport === "profile" ? "" : prefill,
         rebuild: rebuildMessages,
     };
-    const result = transport === "profile"
-        ? await sendViaProfile({ ...request, profileId, signal })
-        : await sendViaGenerateRaw(request);
+    const result = transport === "direct"
+        ? await sendViaDirect({ messages, signal, timeoutMs, maxTokens: resolvedMaxTokens })
+        : transport === "profile"
+            ? await sendViaProfile({ ...request, profileId, signal })
+            : await sendViaGenerateRaw(request);
 
     debugLog("raw response", result.payload);
 

@@ -199,43 +199,93 @@
 
                 <!-- Connection -->
                 <div class="flex-container flexGap5 alignItemsCenter">
-                    <label for="comfyinject_prompter_profile_id">Connection Profile</label>
-                    <select id="comfyinject_prompter_profile_id" class="text_pole">
-                        <!-- Populated by ui.js -->
-                    </select>
-                </div>
-                <small id="comfyinject_prompter_profile_note">
-                    ComfyInject stores the profile id only — the model, endpoint and API key stay in
-                    SillyTavern. With no profile selected, the currently active main API is used instead.
-                </small>
-
-                <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
-                    <label for="comfyinject_prompter_preset">Preset Override</label>
-                    <select id="comfyinject_prompter_preset" class="text_pole">
-                        <!-- Populated by ui.js -->
-                    </select>
-                </div>
-
-                <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
-                    <label for="comfyinject_prompter_structured_mode">Structured Output</label>
-                    <select id="comfyinject_prompter_structured_mode" class="text_pole">
-                        <option value="native">Native — the backend enforces the schema</option>
-                        <option value="json">Prompt-engineered — schema described in the prompt</option>
-                    </select>
-                </div>
-                <small>Native falls back to prompt-engineered on its own if the backend refuses a schema.</small>
-
-                <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
-                    <label for="comfyinject_prompter_rules_verbosity">Schema in Prompt</label>
-                    <select id="comfyinject_prompter_rules_verbosity" class="text_pole">
-                        <option value="always">Always — restate it every request</option>
-                        <option value="auto">Auto — only when the backend is not enforcing it</option>
+                    <label for="comfyinject_prompter_transport">LLM Transport</label>
+                    <select id="comfyinject_prompter_transport" class="text_pole">
+                        <option value="st">SillyTavern — Connection Profile or the active main API</option>
+                        <option value="direct">Anthropic-compatible — direct, no prompt cache</option>
                     </select>
                 </div>
                 <small>
-                    The schema JSON is about 1,900 characters. On <b>Auto</b> it is omitted while the backend
-                    enforces the schema itself; worth it for a small local prompter model.
+                    The direct transport calls the endpoint below from the browser with its own key.
+                    It ignores SillyTavern's presets and main connection, and never sends a
+                    <code>cache_control</code> breakpoint.
                 </small>
+
+                <div id="comfyinject_prompter_st_connection">
+                    <div class="flex-container flexGap5 alignItemsCenter">
+                        <label for="comfyinject_prompter_profile_id">Connection Profile</label>
+                        <select id="comfyinject_prompter_profile_id" class="text_pole">
+                            <!-- Populated by ui.js -->
+                        </select>
+                    </div>
+                    <small id="comfyinject_prompter_profile_note">
+                        ComfyInject stores the profile id only — the model, endpoint and API key stay in
+                        SillyTavern. With no profile selected, the currently active main API is used instead.
+                    </small>
+
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_preset">Preset Override</label>
+                        <select id="comfyinject_prompter_preset" class="text_pole">
+                            <!-- Populated by ui.js -->
+                        </select>
+                    </div>
+
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_structured_mode">Structured Output</label>
+                        <select id="comfyinject_prompter_structured_mode" class="text_pole">
+                            <option value="native">Native — the backend enforces the schema</option>
+                            <option value="json">Prompt-engineered — schema described in the prompt</option>
+                        </select>
+                    </div>
+                    <small>Native falls back to prompt-engineered on its own if the backend refuses a schema.</small>
+
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_rules_verbosity">Schema in Prompt</label>
+                        <select id="comfyinject_prompter_rules_verbosity" class="text_pole">
+                            <option value="always">Always — restate it every request</option>
+                            <option value="auto">Auto — only when the backend is not enforcing it</option>
+                        </select>
+                    </div>
+                    <small>
+                        The schema JSON is about 1,900 characters. On <b>Auto</b> it is omitted while the backend
+                        enforces the schema itself; worth it for a small local prompter model.
+                    </small>
+                </div>
+
+                <div id="comfyinject_prompter_direct_connection" style="display:none;">
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_direct_url">Endpoint URL</label>
+                        <input id="comfyinject_prompter_direct_url" type="text" class="text_pole" placeholder="https://api.anthropic.com" />
+                    </div>
+
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_direct_auth">Auth header</label>
+                        <select id="comfyinject_prompter_direct_auth" class="text_pole">
+                            <option value="x-api-key">x-api-key (Anthropic)</option>
+                            <option value="bearer">Authorization: Bearer (gateways)</option>
+                        </select>
+                    </div>
+
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_direct_model">Model</label>
+                        <input id="comfyinject_prompter_direct_model" type="text" class="text_pole" placeholder="model id" />
+                    </div>
+
+                    <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
+                        <label for="comfyinject_prompter_direct_key">API Key</label>
+                        <input id="comfyinject_prompter_direct_key" type="password" class="text_pole" autocomplete="off" />
+                    </div>
+
+                    <label class="checkbox_label" for="comfyinject_prompter_direct_cors_proxy">
+                        <input id="comfyinject_prompter_direct_cors_proxy" type="checkbox" />
+                        Route through SillyTavern's CORS proxy
+                    </label>
+                    <small>
+                        Only for gateways that block browser CORS. Needs <code>enableCorsProxy: true</code> in
+                        SillyTavern's <code>config.yaml</code>. The key is stored in SillyTavern's extension settings;
+                        Save Settings never writes it.
+                    </small>
+                </div>
 
                 <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
                     <label for="comfyinject_prompter_max_tokens" style="width: 110px;">Max Tokens</label>

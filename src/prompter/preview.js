@@ -39,10 +39,14 @@ export async function openContextPreview(messageIndex = null) {
         { label: "Copy prompt", icon: "fa-copy", onClick: () => copyText(full) },
     ]);
 
+    const caching = transport.transport === "direct"
+        ? "not cached — direct transport sends no cache_control"
+        : "cacheable, byte-identical between turns";
+
     const summary = [
         `Target: message #${built.target.index} (${built.target.name})`,
         `Sections: ${built.sections.length} — ${built.stable.length} stable, ${built.volatile.length} volatile`,
-        `Stable block (system): ${built.systemPrompt.length.toLocaleString()} chars — cacheable, byte-identical between turns`,
+        `Stable block (system): ${built.systemPrompt.length.toLocaleString()} chars — ${caching}`,
         `Volatile block (user): ${built.volatilePrompt.length.toLocaleString()} chars — changes every message`,
         `Total: ${built.chars.toLocaleString()} chars, ${tokens.count.toLocaleString()} tokens${tokens.estimated ? " (estimated)" : ""}`,
         `Transport: ${transport.transport}${transport.reason ? ` — ${transport.reason}` : ""}`,
@@ -133,7 +137,7 @@ export async function openPrompterTest(messageIndex = null) {
 
     const summary = [
         `Transport: ${result.transport}${result.transportReason ? ` — ${result.transportReason}` : ""}`,
-        `Structured mode: ${result.structured}${result.structured === "json" && settings.prompter_structured_mode === "native" ? " — native was asked for, this backend does not enforce schemas" : ""}`,
+        `Structured mode: ${result.structured}${result.structured === "json" && result.transport !== "direct" && settings.prompter_structured_mode === "native" ? " — native was asked for, this backend does not enforce schemas" : ""}`,
         `Target: message #${built.target.index} (${built.target.name})`,
     ];
     if (validated) {

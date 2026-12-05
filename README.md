@@ -175,6 +175,7 @@ Its own collapsible panel, above Advanced Settings. See [Dedicated Prompter](#de
 | Setting | Description |
 |---|---|
 | `Trigger Mode` | `Marker` (default), `Dedicated`, or `Both`. Marker mode is byte-identical to the behaviour before this feature existed. |
+| `LLM Transport` | `SillyTavern` (default) uses the Connection Profile below, or the active main API when none is selected. `Anthropic-compatible` calls a `/v1/messages` endpoint straight from the browser with its own **Endpoint URL**, **Model**, **API Key** and auth header (`x-api-key` or `Authorization: Bearer`). It ignores SillyTavern's presets and main connection, and sends no `cache_control` breakpoint, so it never pays prompt-cache writes. For a gateway that blocks browser CORS, tick **Route through SillyTavern's CORS proxy**; that needs `enableCorsProxy: true` in SillyTavern's `config.yaml`. |
 | `Connection Profile` | Which SillyTavern Connection Profile the prompter calls. ComfyInject stores the profile id only — model, endpoint and API key stay in SillyTavern. With nothing selected, the currently active main API is used instead. |
 | `Preset Override` | Optional completion preset for the prompter call only. Empty = use the profile's own preset. The override is always restored afterwards, so your profile is never left modified. |
 | `Structured Output` | `Native` asks the backend to enforce the JSON schema. `Prompt-engineered` describes the schema in the prompt instead. Native falls back to prompt-engineered on its own if the backend refuses. |
@@ -689,7 +690,7 @@ Beyond the example and the tag cap, turn **Schema in Prompt** to `Auto`. The sch
 
 #### Assistant Prefill
 
-The narrowest field here. `generateRaw` — the transport used when no Connection Profile is selected — accepts a prefill; `ConnectionManagerRequestService` has no prefill parameter, and a prefill contradicts native structured output anyway, since the backend is already constrained. The panel states whether yours would actually be sent rather than ignoring it quietly. **Constraints** and **Final Instructions** cover the standing-framing case on both transports; reach for a prefill only if they have not.
+The narrowest field here. `generateRaw` — the SillyTavern transport used when no Connection Profile is selected — accepts a prefill; `ConnectionManagerRequestService` has no prefill parameter, the direct Anthropic-compatible transport has none either, and a prefill contradicts native structured output anyway, since the backend is already constrained. The panel states whether yours would actually be sent rather than ignoring it quietly. **Constraints** and **Final Instructions** cover the standing-framing case on every transport; reach for a prefill only if they have not.
 
 #### Prompt presets
 

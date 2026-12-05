@@ -144,6 +144,20 @@ export const defaultSettings = Object.freeze({
     // model, endpoint and API key stay in SillyTavern.
     prompter_profile_id: "",
 
+    // "st"     = SillyTavern: selected Connection Profile, else the active main API
+    // "direct" = Anthropic-compatible /v1/messages endpoint called from the browser.
+    // Direct deliberately sends no cache_control: the prompter's history changes
+    // every turn, so caching it pays cache-write cost without producing cache hits.
+    prompter_transport: "st",
+
+    // Direct transport configuration. The key is stored in SillyTavern's extension
+    // settings, is never logged, and is excluded from the prompter settings file.
+    prompter_direct_url: "",
+    prompter_direct_auth: "x-api-key", // "x-api-key" | "bearer"
+    prompter_direct_model: "",
+    prompter_direct_key: "",
+    prompter_direct_cors_proxy: false,
+
     // Optional completion preset override. Empty = use the profile's own preset.
     prompter_preset: "",
 

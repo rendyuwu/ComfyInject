@@ -62,8 +62,18 @@ const SETTINGS_CSS = `
 
 // Dedicated prompter fields, bound declaratively — one table instead of a
 // second wall of near-identical handlers.
+//
+// "config" rows bind and populate like "text" but stay out of the shareable
+// prompter settings file: the Save/Load filters keep only "text" rows, so the
+// API key and endpoint are never serialised there.
 // [selector, settings key, kind]
 const PROMPTER_FIELDS = [
+    ["#comfyinject_prompter_transport", "prompter_transport", "select"],
+    ["#comfyinject_prompter_direct_url", "prompter_direct_url", "config"],
+    ["#comfyinject_prompter_direct_auth", "prompter_direct_auth", "select"],
+    ["#comfyinject_prompter_direct_model", "prompter_direct_model", "config"],
+    ["#comfyinject_prompter_direct_key", "prompter_direct_key", "config"],
+    ["#comfyinject_prompter_direct_cors_proxy", "prompter_direct_cors_proxy", "checkbox"],
     ["#comfyinject_trigger_mode", "trigger_mode", "select"],
     ["#comfyinject_prompter_structured_mode", "prompter_structured_mode", "select"],
     ["#comfyinject_prompter_rules_verbosity", "prompter_rules_verbosity", "select"],
@@ -437,10 +447,21 @@ function updatePrefillNote() {
     }
 
     if (!status.reason) {
-        note.text("Only the no-profile transport supports a prefill, and only on requests that are not schema-constrained.");
+        note.text("Only SillyTavern's main-API transport supports a prefill, and only on requests that are not schema-constrained.");
         return;
     }
     note.text(status.reason);
+}
+
+/**
+ * Shows the control group for the selected transport. Direct and SillyTavern
+ * share Max Tokens and Timeout, which sit outside both wrappers.
+ */
+function updateTransportUI() {
+    const direct = getSettings().prompter_transport === "direct";
+    $("#comfyinject_prompter_st_connection").toggle(!direct);
+    $("#comfyinject_prompter_direct_connection").toggle(direct);
+    updatePrefillNote();
 }
 
 /**
@@ -492,6 +513,7 @@ function populatePrompterUI() {
     populatePrompterProfiles();
     populatePrompterPresets();
     updatePrefillNote();
+    updateTransportUI();
 }
 
 /**
@@ -678,6 +700,12 @@ function wirePrompterEvents() {
             // A changed structured-output setting should retry a backend that
             // previously refused a schema.
             if (key === "prompter_structured_mode") resetTransportState();
+
+            // Switching transport changes which capability answers apply.
+            if (key === "prompter_transport") {
+                resetTransportState();
+                updateTransportUI();
+            }
 
             // The per-message prompter button only exists in dedicated and both
             // mode, so switching modes has to add or remove it right away.
