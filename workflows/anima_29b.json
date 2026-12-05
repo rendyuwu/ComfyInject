@@ -45,10 +45,13 @@
   },
   "5": {
     "inputs": {
-      "text": "{{POSITIVE_PROMPT}}",
+      "text": [
+        "15",
+        2
+      ],
       "clip": [
-        "2",
-        0
+        "15",
+        1
       ]
     },
     "class_type": "CLIPTextEncode",
@@ -89,7 +92,7 @@
       "scheduler": "{{SCHEDULER}}",
       "denoise": "{{DENOISE}}",
       "model": [
-        "4",
+        "15",
         0
       ],
       "positive": [
@@ -181,7 +184,7 @@
       "scheduler": "{{SCHEDULER}}",
       "denoise": 0.2,
       "model": [
-        "4",
+        "15",
         0
       ],
       "positive": [
@@ -216,6 +219,23 @@
     "class_type": "VAEDecode",
     "_meta": {
       "title": "VAE Decode (hires pass)"
+    }
+  },
+  "15": {
+    "inputs": {
+      "text": "{{POSITIVE_PROMPT}}",
+      "model": [
+        "4",
+        0
+      ],
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "LoraTagLoader",
+    "_meta": {
+      "title": "LoRA Tag Loader (dynamic <lora:name:weight>)"
     }
   }
 }

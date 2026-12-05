@@ -88,7 +88,8 @@ carrying the 2.9B turbo LoRA. The base pass is decoded, scaled 1.25x by NVIDIA's
 The RTX node comes from `Comfy-Org/Nvidia_RTX_Nodes_ComfyUI`. Without that custom node
 ComfyUI rejects the job with a missing `RTXVideoSuperResolution` class instead of rendering,
 so install it before selecting this workflow. Node map: `8` base sampler, `9` base decode,
-`11` RTX upscale, `12` re-encode, `13` hires sampler, `14` final decode, `10` SaveImage.
+`11` RTX upscale, `12` re-encode, `13` hires sampler, `14` final decode, `15` LoRA tag loader,
+`10` SaveImage.
 
 Anima ships as three separate files, never as a combined checkpoint, so this graph cannot be
 run through `CheckpointLoaderSimple` and the file does not belong in `models/checkpoints`:
@@ -109,8 +110,16 @@ The turbo LoRA is hardcoded in node `4`. It must be the 2.9B version: a 28-block
 anima-base LoRA applied to a 40-block model hits the wrong layers silently, with no
 "key not loaded" warning. Either use a 2.9B-remapped LoRA, or install
 `ComfyUI-Anima-2.9B-loraPatch` in `custom_nodes` and keep the turbo LoRA at 0.5–0.7.
-To run without turbo, delete node `4` and point the `model` input of samplers `8` and `13`
-at node `1`.
+To run without turbo, delete node `4` and point node `15`'s `model` input at node `1`; both
+samplers keep reading the model from `15`.
+
+`LoraTagLoader` in node `15` applies any `<lora:name:weight>` written into
+`{{POSITIVE_PROMPT}}` and strips the call before the text encoder sees it — the registry
+ComfyUI-only field, Prepend, the prompter's own prompt and Append all pass through it. It is
+the same custom node `krea2_turbo.json` and `comfyinject.json` use; without it ComfyUI rejects
+the job with a missing `LoraTagLoader` class. Both samplers and the positive CLIP encode read
+from node `15`, so a character LoRA also applies to the hires pass. Node `4` stays where it is:
+the turbo LoRA is still a fixed load, and node `15` patches the model it hands on.
 
 Settings the graph cannot state for itself:
 
