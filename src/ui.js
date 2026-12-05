@@ -184,24 +184,51 @@ function floatOr(value, fallback) {
     return Number.isFinite(n) ? n : fallback;
 }
 
+// object_info node → required input holding that node's file combo. Every
+// entry is a filename the extension can legitimately put in the Checkpoint
+// field: a combined checkpoint, or a standalone diffusion model that a graph
+// loads through UNETLoader. Array order is the dropdown's order.
+const MODEL_SOURCES = [
+    ["CheckpointLoaderSimple", "ckpt_name"],
+    ["UNETLoader", "unet_name"],
+];
+
 /**
- * Fetches the list of available checkpoints from ComfyUI.
- * @returns {Promise<string[]>} Array of checkpoint filenames, or empty array on failure
+ * Fetches the combo values one object_info node declares for one input.
+ * Any failure — unreachable host, unknown node, malformed response — yields
+ * an empty list, so one missing loader never empties the other's files.
+ * @param {string} node - object_info class name
+ * @param {string} input - required input key that holds the file list
+ * @returns {Promise<string[]>}
  */
-async function fetchCheckpoints() {
+async function fetchNodeFiles(node, input) {
     const settings = getSettings();
     try {
         const response = await fetchWithTimeout(
-            `${settings.comfy_host}/object_info/CheckpointLoaderSimple`,
+            `${settings.comfy_host}/object_info/${node}`,
             {},
             requestTimeoutMs()
         );
         if (!response.ok) return [];
         const data = await response.json();
-        return data?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] ?? [];
+        const files = data?.[node]?.input?.required?.[input]?.[0];
+        return Array.isArray(files) ? files : [];
     } catch (err) {
         return [];
     }
+}
+
+/**
+ * Fetches every model filename the Checkpoint field accepts from ComfyUI:
+ * combined checkpoints plus standalone diffusion models. The same filename
+ * present in both folders collapses to one entry.
+ * @returns {Promise<string[]>} Checkpoints first, then diffusion models
+ */
+async function fetchCheckpoints() {
+    const lists = await Promise.all(
+        MODEL_SOURCES.map(([node, input]) => fetchNodeFiles(node, input))
+    );
+    return [...new Set(lists.flat())];
 }
 
 /**
@@ -228,25 +255,25 @@ async function validateWorkflow(filename) {
 }
 
 /**
- * Fetches checkpoints from ComfyUI and populates the dropdown.
+ * Fetches model filenames from ComfyUI and populates the dropdown.
  * Called on init and when the arrow button is clicked.
  * @param {boolean} [showToast=true] - Whether to show a toast notification
  */
 async function refreshCheckpointList(showToast = true) {
-    const checkpoints = await fetchCheckpoints();
+    const models = await fetchCheckpoints();
     const dropdown = $("#comfyinject_checkpoint_dropdown");
     dropdown.empty();
 
-    if (checkpoints.length > 0) {
+    if (models.length > 0) {
         const current = getSettings().checkpoint;
-        for (const name of checkpoints) {
+        for (const name of models) {
             const safeName = escapeHtml(name);
             dropdown.append(
                 `<div class="comfyinject-checkpoint-option" data-value="${safeName}" style="padding: 6px 10px; cursor: pointer; ${name === current ? "font-weight: bold;" : ""}">${safeName}</div>`
             );
         }
         if (showToast) {
-            toastr.success(`Found ${checkpoints.length} checkpoint(s)`, "ComfyInject");
+            toastr.success(`Found ${models.length} model${models.length === 1 ? "" : "s"}`, "ComfyInject");
         }
     } else if (showToast) {
         toastr.warning("Could not reach ComfyUI. Is it running?", "ComfyInject");

@@ -100,11 +100,10 @@ models/text_encoders/      qwen_3_06b_base.safetensors
 models/vae/                qwen_image_vae.safetensors   (the Qwen-Image VAE)
 ```
 
-The diffusion model filename is written into node `1` rather than `{{CHECKPOINT}}`: the
-extension's checkpoint picker reads `CheckpointLoaderSimple`, which only lists
-`models/checkpoints`, so a diffusion model can never be chosen there. To switch tunes, edit
-node `1`, and leave the extension's Checkpoint field at whatever it already holds — this graph
-does not read it.
+The diffusion model comes from the extension's **Checkpoint** field through `{{CHECKPOINT}}` on
+node `1`, so the picker's `models/diffusion_models` entries are what this graph renders. The
+text encoder in node `2` and the VAE in node `3` stay hardcoded — they are not checkpoints. To
+switch tunes, pick another diffusion model in the field.
 
 The turbo LoRA is hardcoded in node `4`. It must be the 2.9B version: a 28-block
 anima-base LoRA applied to a 40-block model hits the wrong layers silently, with no

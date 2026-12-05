@@ -125,7 +125,7 @@ python main.py --enable-cors-header
 Before ComfyInject can generate anything, two settings **must** be configured. Open the Extensions panel in SillyTavern, find ComfyInject, and set:
 
 - **ComfyUI Host** — the URL of your ComfyUI instance. Default is `http://127.0.0.1:8188` which is correct for most local installs. Change this if you're running ComfyUI on a different port or machine.
-- **Checkpoint** — the filename of your model **exactly** as it appears in ComfyUI's model list and model folder. Example: `waiIllustriousSDXL_v160.safetensors`. You can click the dropdown arrow next to the text field to fetch and select from your available checkpoints directly. Not sure where to find this? See the [FAQ](#how-do-i-find-my-checkpoint-filename-in-comfyui).
+- **Checkpoint** — the filename of your model **exactly** as it appears in ComfyUI's model list and model folder. Example: `waiIllustriousSDXL_v160.safetensors`. You can click the dropdown arrow next to the text field to fetch and select from your available checkpoints and diffusion models directly. Not sure where to find this? See the [FAQ](#how-do-i-find-my-checkpoint-filename-in-comfyui).
 
 All other settings have sensible defaults and don't need to be changed to get started. See the [Configuration](#configuration) section for the full list.
 
@@ -153,7 +153,7 @@ All settings are available in the Extensions panel in SillyTavern under **ComfyI
 | Setting | Description |
 |---|---|
 | `ComfyUI Host` | URL of your ComfyUI instance. Default: `http://127.0.0.1:8188` |
-| `Checkpoint` | Filename of your model as it appears in ComfyUI. Must match exactly. Click the dropdown arrow to fetch available checkpoints. |
+| `Checkpoint` | Filename of your model as it appears in ComfyUI. Must match exactly. Click the dropdown arrow to fetch available checkpoints and diffusion models. |
 | `Workflow` | Filename of the workflow JSON in the `workflows/` folder. Default: `comfyinject_default.json`. Validated automatically after you stop typing. |
 
 ### Local Image Saving

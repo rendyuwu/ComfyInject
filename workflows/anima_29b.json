@@ -1,7 +1,7 @@
 {
   "1": {
     "inputs": {
-      "unet_name": "Fn-Moment-Anima-29B-V5.safetensors",
+      "unet_name": "{{CHECKPOINT}}",
       "weight_dtype": "default"
     },
     "class_type": "UNETLoader",
