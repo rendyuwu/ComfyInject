@@ -71,7 +71,7 @@ These exist because each was violated once and broke something:
 
 ### Chat state invariants
 
-- **Image metadata is keyed by `send_date`**, not array index, and lives in `chatMetadata[MODULE_NAME]`. Numeric-index lookup is a legacy fallback only. That store holds nothing but per-message image entries: per-chat state belonging to a *feature* takes its own prefixed top-level chat-metadata key instead, as `appearance.js` (`comfyinject_appearance`) and `framing.js` (`comfyinject_frame_directions`) both do. A named sibling inside the image store would happen to work today — every reader looks up one `send_date` or one legacy index rather than enumerating — but it buys one shared namespace with a standing rule that all future code must skip a foreign key.
+- **Image metadata is keyed by `send_date`**, not array index, and lives in `chatMetadata[MODULE_NAME]`. Numeric-index lookup is a legacy fallback only. That store holds nothing but per-message image entries: per-chat state belonging to a *feature* takes its own prefixed top-level chat-metadata key instead, as `appearance.js` (`comfyinject_appearance`), `framing.js` (`comfyinject_frame_directions`) and `notes.js` (`comfyinject_director_notes`) all do. A named sibling inside the image store would happen to work today — every reader looks up one `send_date` or one legacy index rather than enumerating — but it buys one shared namespace with a standing rule that all future code must skip a foreign key.
 - **Metadata entry order must match `<img>` tag order in the message.** `retryImage()` and the gallery map a button to its metadata positionally. `persistMessageImages()` supports replace / append / `insertAt` for exactly this reason.
 - **Re-resolve the message index after every `await`.** Messages shift while ComfyUI works; use `dom.js:findIndexBySendDate()` and bail if the message is gone.
 - **`cleanup.js`'s `saved_images` registry is deliberately absent from `defaultSettings`**, so the settings Reset button does not orphan every image the extension ever saved.
@@ -88,14 +88,19 @@ These exist because each was violated once and broke something:
 | `sources.js` | Read-only SillyTavern accessors shared by both prompter passes; `stripImages()` |
 | `llm.js` | Transport: Connection Profile via `ConnectionManagerRequestService`, else `generateRaw`. Native structured output with per-profile refusal memory and prompt-engineered fallback |
 | `schema.js` | The output contract — used as backend schema, as prompt text, and as validator |
-| `appearance.js` | Per-chat appearance registry (`seed` / `grown` / `user` entries) in chat metadata |
-| `tags.js` | Tag fingerprinting and banned-tag stripping, shared by both validators |
-| `framing.js` | Per-slot frame direction rotation: two user pools, a deterministic roll keyed on the target's `send_date`, and the last roll in chat metadata |
-| `preview.js`, `appearance-ui.js`, `overlay.js` | The three settings-panel tools and their shared overlay |
+|`appearance.js`|Per-chat appearance registry (`seed` / `grown` / `user` entries) in chat metadata|
+|`tags.js`|Tag fingerprinting and banned-tag stripping, shared by both validators|
+|`framing.js`|Per-slot frame direction rotation: two user pools, a deterministic roll keyed on the target's `send_date`, and the last roll in chat metadata|
+|`notes.js`|Per-chat director note: free text rendered as the last prompt section, plus deterministic AR/shot pins read by `comfy.js`|
+|`notes-ui.js`|The director-note editor overlay, opened from each message's pencil button|
+|`preview.js`, `appearance-ui.js`, `overlay.js`|The settings-panel tools and their shared overlay|
 
-Two structural decisions to preserve:
+`notes.js` must not import `parse.js`. `parse.js` imports `comfy.js`, and `comfy.js` imports `notes.js` for the pins, so that import would close a cycle. Pins are validated against the live `settings.resolutions` / `settings.shot_tags` maps instead — the same maps the renderer uses.
+
+Three structural decisions to preserve:
 
 - **The request is split on the static/volatile line for prompt caching.** `messages[0]` (system) holds only what does not change between character messages; `messages[1]` (user) holds history, summary, world info and the target message. Moving a section across that line changes what a caching backend charges. `Registry Scope: Present` deliberately moves the registry to the volatile half.
+- **The director note is the last section of the request, after `FINAL INSTRUCTIONS`, and it lives in the volatile half.** It is the user's newest statement about this chat, so it must outrank the global fields; being volatile means editing it never invalidates the cached prefix. Its AR/shot pins are applied in `comfy.js:runGeneration`, the one choke point every path uses, so they hold for marker, dedicated and retry alike — and a chat pin beats the global locks.
 - **The output contract lives in `OUTPUT RULES`, not in the user-editable Prompter Instructions**, so a user rewriting their instructions cannot delete the contract. The one relaxation is `prompter_allow_registry_lora`, which swaps the LoRA clause for "copied verbatim from the registry, never invented" and has `validateDirective()` re-insert a pinned call the model dropped — a setting and a mechanism, never a prose exception the user has to argue into `CONSTRAINTS`. **That re-insertion is anchored, not unconditional.** `listRegistryLoraCalls()` pairs each call with the registry tag it renders (`<lora:pubic_hair:1.0>` → `pubic hair`, via `loraAnchorTag()`), and the call is only restored into a prompt that kept its anchor — a call put back on a frame the tag was correctly withheld from makes the renderer paint that anatomy through her clothes, which is the bug the pairing exists for. Whatever decided the tag decides the call with it. A character LoRA matches no tag in its entry, gets anchor `""`, and keeps the unconditional guarantee. Restoration goes *beside the anchor*, not at the end: `PROMPT SHAPE` puts the call in the anatomy block ahead of the wardrobe, and a call appended after the setting tags renders at the weight of a footnote.
 
 Prompter fields are bound declaratively through the `PROMPTER_FIELDS` table at the top of `src/ui.js` (`[selector, settings key, kind]`). Add a new prompter setting by adding a row there, a key in `defaultSettings`, and the markup in `settings.html` — not a bespoke handler.

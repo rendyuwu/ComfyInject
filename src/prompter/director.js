@@ -38,12 +38,19 @@ import { ensureRegistrySeeded, growRegistry, listRegistryLoraCalls, registryProm
 import { buildPrompterContext } from "./context.js";
 import { frameDirectionsFor, recordFrameDirections } from "./framing.js";
 import { getErrorChain, isTimeoutError, runPrompter } from "./llm.js";
+import { openDirectorNotes } from "./notes-ui.js";
 import { parseDirective, validateDirective } from "./schema.js";
 import { debugEnabled, debugLog, warnLog } from "./log.js";
 
 // The per-message manual trigger, injected into ST's own message button row.
 const DIRECT_BUTTON_CLASS = "comfyinject-direct";
 const DIRECT_ICON_CLASS = "fa-wand-magic-sparkles";
+
+// The per-message way into this chat's director note. Always available in
+// dedicated mode, including on a message that already has an image — a
+// correction is exactly what a second look needs.
+const DIRECT_NOTES_CLASS = "comfyinject-direct-notes";
+const NOTES_ICON_CLASS = "fa-pen-to-square";
 
 // One request at a time. Event re-entry is dropped; the manual button reports
 // that it is busy rather than killing work in progress.
@@ -557,7 +564,8 @@ export function addDirectButtons() {
     const enabled = dedicatedEnabled();
 
     if (!enabled) {
-        document.querySelectorAll(`.${DIRECT_BUTTON_CLASS}`).forEach(button => button.remove());
+        document.querySelectorAll(`.${DIRECT_BUTTON_CLASS}, .${DIRECT_NOTES_CLASS}`)
+            .forEach(button => button.remove());
         return;
     }
 
@@ -566,7 +574,16 @@ export function addDirectButtons() {
         if (node.getAttribute("is_system") === "true") continue;
 
         const row = node.querySelector(".extraMesButtons");
-        if (!row || row.querySelector(`.${DIRECT_BUTTON_CLASS}`)) continue;
+        if (!row) continue;
+
+        if (!row.querySelector(`.${DIRECT_NOTES_CLASS}`)) {
+            const notesButton = document.createElement("div");
+            notesButton.className = `mes_button ${DIRECT_NOTES_CLASS} fa-solid ${NOTES_ICON_CLASS}`;
+            notesButton.title = "ComfyInject: add a director note for this chat";
+            row.prepend(notesButton);
+        }
+
+        if (row.querySelector(`.${DIRECT_BUTTON_CLASS}`)) continue;
 
         const button = document.createElement("div");
         button.className = `mes_button ${DIRECT_BUTTON_CLASS} fa-solid ${DIRECT_ICON_CLASS}`;
@@ -592,10 +609,39 @@ async function onDirectClick(event) {
     const target = /** @type {HTMLElement | null} */ (event.target);
     const retry = target?.closest?.(`.${PROMPTER_RETRY_CLASS}`);
     const button = target?.closest?.(`.${DIRECT_BUTTON_CLASS}`);
-    if (!(retry instanceof HTMLElement) && !(button instanceof HTMLElement)) return;
+    const notesButton = target?.closest?.(`.${DIRECT_NOTES_CLASS}`);
+    if (!(retry instanceof HTMLElement)
+        && !(button instanceof HTMLElement)
+        && !(notesButton instanceof HTMLElement)) return;
 
     event.preventDefault();
     event.stopPropagation();
+
+    // Editing a note is always allowed, even while the prompter is busy: it is
+    // the next request that reads it, not this one. Only the explicit "generate
+    // now" path below has to respect the in-flight guard.
+    if (notesButton instanceof HTMLElement) {
+        const index = Number(notesButton.closest(".mes")?.getAttribute("mesid"));
+        if (!Number.isInteger(index) || index < 0) return;
+        const message = ctx().chat?.[index];
+        if (!message) return;
+
+        const sendDate = message.send_date || "";
+        openDirectorNotes({
+            sendDate,
+            allowGenerateNow: true,
+            onGenerateNow: async () => {
+                if (inFlight) {
+                    toastr.info("The prompter is already working on a message.", "ComfyInject");
+                    return;
+                }
+                // Re-resolved after the overlay, since the message may have moved.
+                const fresh = findIndexBySendDate(sendDate);
+                if (fresh !== -1) await runDirector(fresh, { manual: true });
+            },
+        });
+        return;
+    }
 
     if (inFlight) {
         toastr.info("The prompter is already working on a message.", "ComfyInject");

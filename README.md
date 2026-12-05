@@ -205,7 +205,8 @@ Its own collapsible panel, above Advanced Settings. See [Dedicated Prompter](#de
 | `Prompter Instructions` | The prompter's system prompt, rendered as the **TASK** section, first. Role and framing. There is one shipped default per **Generate Policy**, and switching the policy carries an untouched field over to the matching text while leaving an edited one alone. Safe to rewrite wholesale: the output contract lives in **OUTPUT RULES**, not here. |
 | `Constraints` | Free text rendered as the **CONSTRAINTS** section, immediately after **TASK**. Empty by default and left out entirely when empty. Standing facts about your *checkpoint* rather than your story, so you never have to edit the shipped instructions to state one. Lives in the unchanging half of the request, so a long block here is cached rather than re-sent every message. See [Constraints and Final Instructions](#constraints-and-final-instructions). |
 | `Example Image Prompt` | The `prompt` string inside the worked example in **OUTPUT RULES**. See [Tuning the prompter](#tuning-the-prompter) — this is the field to change for a checkpoint that can only draw simple scenes. |
-| `Final Instructions` | Free text rendered as the **last** section of the request, after the target message. Empty by default, and left out entirely when empty. |
+| `Final Instructions` | Free text rendered after the target message, just before **Director Notes** — and last when the chat has none. Empty by default, and left out entirely when empty. |
+| `Director Notes` | Opens from the pencil button in a bot message's button row, not from this panel. The note is stored in chat metadata, rendered as the **last** section of the request (after **Final Instructions**), and never sent to the roleplay model. It can also pin aspect ratio and camera framing, which override the prompter, the marker's own values and the global locks. See [Director notes](#director-notes). |
 | `User Turn` | The ask, appended at the end of the request's user message. |
 | `Assistant Prefill` | Assistant prefill text. Only applies when no Connection Profile is selected, and only to requests that are not schema-constrained. The panel says which of those you are currently in. Empty by default. |
 | `Seeding Instructions` | The appearance registry's seeding pass has its own job, so it has its own system prompt. |
@@ -484,9 +485,10 @@ Two messages. The split is on the static/volatile line, which is a cost decision
 13. **TARGET MESSAGE** — the message being illustrated.
 14. **FRAME DIRECTION** — one rolled focus and manner per image slot. Off by default and omitted entirely when off or when both pools are empty; see [Frame direction rotation](#frame-direction-rotation).
 15. **FINAL INSTRUCTIONS** — your **Final Instructions**. Omitted entirely when empty.
-16. **User Turn** — the ask, appended plainly at the end.
+16. **DIRECTOR NOTES** — this chat's director note. Omitted entirely when the chat has none; see [Director notes](#director-notes).
+17. **User Turn** — the ask, appended plainly at the end.
 
-The ordering rule is unchanged: reference data first, standing orders last, and **Final Instructions** is still the last thing the model reads before the ask. **PREVIOUS IMAGES** is the one section placed deliberately *away* from the strongest position — see the subsection for why.
+The ordering rule is unchanged: reference data first, standing orders last. **Final Instructions** is followed only by a **Director Note**, when the chat has one, which is then the last thing the model reads before the ask — a note is the user's newest statement about this chat, so it outranks the global field. **PREVIOUS IMAGES** is the one section placed deliberately *away* from the strongest position — see the subsection for why.
 
 Five things worth knowing about how that context is read:
 
@@ -513,7 +515,7 @@ Switching the policy also switches which text **Restore default** writes into **
 
 `{{char}}`, `{{user}}`, `{{persona}}`, `{{time}}`, `{{random:a,b}}` — the full SillyTavern macro set — expand at request time in every field you can type into:
 
-**Prompter Instructions**, **Constraints**, **Example Image Prompt**, **Final Instructions**, **User Turn**, **Seeding Instructions**, **Seeding Example Tags**, **Seeding Final Instructions**, **Seeding User Turn**, **Prepend Prompt**, **Append Prompt**, and appearance registry tags.
+**Prompter Instructions**, **Constraints**, **Example Image Prompt**, **Final Instructions**, **Director Notes**, **User Turn**, **Seeding Instructions**, **Seeding Example Tags**, **Seeding Final Instructions**, **Seeding User Turn**, **Prepend Prompt**, **Append Prompt**, and appearance registry tags.
 
 **Banned tags** is the one exception: it is a list of tags to match, not text to send, so it is compared literally.
 
@@ -651,6 +653,27 @@ Both pools ship empty and the feature does nothing until at least one is filled.
 A value the previous turn gave the *same slot* is skipped where the pool has room, so two consecutive images do not open on the same instruction. That is what the rotation is; a pool of one value rotates nothing. The previous draw is remembered per chat and is spent only once an image has actually landed, so a ComfyUI failure or a chat you switched away from does not burn a value nothing was drawn from.
 
 It composes with **Previous images** rather than replacing it: that section owns what the scene was left in, this one owns where the next frame looks.
+
+#### Director notes
+
+A per-chat note for the images, written from the pencil button in a message's button row. It exists because the standing fields are global: a correction written for one roleplay would otherwise follow you into every other chat, and **Author's Note** also feeds the roleplay model.
+
+The note is stored in chat metadata and rendered as the **last** section of the prompter request, after **Final Instructions**. It is therefore the last thing the model reads before the ask, and wins over every other instruction. It never reaches the roleplay model, is not written into the chat, and is capped at 1,000 characters. It is still part of the volatile message, so editing it does not invalidate the cached system prefix.
+
+The editor also has two pins:
+
+| Pin | Effect |
+|---|---|
+| **Aspect ratio** | Overrides the prompter's `ar`, the marker's own value and **Lock Resolution**. |
+| **Camera framing** | Overrides the prompter's `shot`, the marker's own value and **Lock Shot**. |
+
+The pins are applied in the renderer, not in the prompt, so they hold for the marker path and for **Retry** as well as the dedicated prompter. A chat pin beats the global lock: it is the newer and narrower statement. Leave a pin on **Auto** to keep the existing behaviour.
+
+**Scope.** A note opened from a message applies from that message onward; a note opened from the panel starts at the latest bot message. Tick **Apply to the whole chat** to drop the starting point. Editing an existing note keeps its starting point — to move it, clear the note and create a new one from the message that should start it. If the starting message is later deleted, the note keeps applying rather than silently switching off.
+
+**Pins work in marker mode; the note text does not.** Marker mode never runs the dedicated prompter, so there is no request for the prose to enter. **Lock Resolution** and **Lock Shot** remain the marker-mode controls for everything else.
+
+**Corrections and re-rolls.** The wand button re-runs the prompter on a message; **Retry** replays the image prompt already stored, so it never reads the note. To act on a correction, use the wand (or **Save and illustrate this message now** in the editor) — the new image is appended, not replaced. Delete the old one from the gallery if it should go.
 
 #### The seeding pass is a separate call
 

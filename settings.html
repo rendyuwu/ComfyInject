@@ -486,11 +486,11 @@
                     <label for="comfyinject_prompter_final_instructions">Final Instructions</label>
                     <textarea id="comfyinject_prompter_final_instructions" class="text_pole" rows="5"></textarea>
                     <small>
-                        Rendered as the <b>last</b> section of the request, after the target message. Left out
-                        entirely when empty. This is the recency-strong slot: a rule stated here is the last
-                        thing the model reads before the ask, so it beats a contradicting rule in
-                        <b>Prompter Instructions</b>. The seeding pass has its own — framing written for one
-                        pass usually belongs in both.
+                        Rendered after the target message, just before <b>Director Notes</b>; the last section
+                        when the chat has no note. Left out entirely when empty. This is the recency-strong slot:
+                        a rule stated here is read just before the ask, so it beats a contradicting rule in
+                        <b>Prompter Instructions</b>. The seeding pass has its own — framing written for one pass
+                        usually belongs in both.
                     </small>
                 </div>
 

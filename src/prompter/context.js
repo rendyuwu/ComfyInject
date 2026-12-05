@@ -14,6 +14,7 @@ import { appearanceSectionIsVolatile, buildAppearanceSection } from "./appearanc
 import { buildFrameDirectionSection } from "./framing.js";
 import { debugLog } from "./log.js";
 import { schemaBelongsInPrompt } from "./llm.js";
+import { buildDirectorNotesSection } from "./notes.js";
 import { renderOutputRules } from "./schema.js";
 import { ensureCardsLoaded, getGroupName, listCastMembers, renderSections, stripImages } from "./sources.js";
 import { parseTagList, stripBannedTags } from "./tags.js";
@@ -465,8 +466,9 @@ export { renderSections };
  * message, and that is what most backends are tuned for.
  *
  * Section order within each block still follows the one rule: reference data
- * first, standing orders last. FINAL INSTRUCTIONS remains the last thing the
- * model reads before the ask.
+ * first, standing orders last. FINAL INSTRUCTIONS is the extension's last
+ * generated section; when the chat has a director note, that note is the user's
+ * own last word after it.
  *
  * @param {object} [options]
  * @param {number | null} [options.messageIndex] - Message to illustrate. Defaults to the newest visible one.
@@ -562,23 +564,28 @@ export async function buildPrompterContext({ messageIndex = null, structuredMode
     // Beside the ask, not among the reference material: this is an instruction
     // about the frames being requested right now, and it is worth nothing to the
     // model until it knows what it is illustrating. It stays behind FINAL
-    // INSTRUCTIONS all the same — that section is the only text the user fully
-    // owns and the only one in the last position, and nothing this extension
-    // generates may take that slot from it.
+    // INSTRUCTIONS all the same — that section is the user's global override and
+    // the last thing this extension generates; the only text after it is the
+    // user's own director note.
     volatileSections.push(...buildFrameDirectionSection(
         settings,
         targetMessage,
         settings.prompter_max_images_per_message
     ));
 
-    // Last, deliberately. This is the only section the user fully owns, and the
-    // position is the point: a rule stated here is the last thing the model reads
-    // before the ask, and therefore beats a contradicting rule in TASK. Omitted
-    // when empty, so a user who never touches it sees no change at all.
+    // The global override, deliberately as late as the extension's own text goes.
+    // The position is the point: a rule stated here beats a contradicting rule in
+    // TASK. Omitted when empty, so a user who never touches it sees no change.
     const finalInstructions = substituteTrimmed(settings.prompter_final_instructions);
     if (finalInstructions) {
         volatileSections.push({ title: "FINAL INSTRUCTIONS", body: finalInstructions });
     }
+
+    // After FINAL, deliberately. A director note is the user's newest statement
+    // about the images in this chat, so it is the last thing read before the ask
+    // and wins over both the shipped instructions and the global FINAL field.
+    // Still the volatile half, so editing it never invalidates the cached prefix.
+    volatileSections.push(...buildDirectorNotesSection(targetIndex));
 
     const systemPrompt = renderSections(stable);
     const volatilePrompt = renderSections(volatileSections);

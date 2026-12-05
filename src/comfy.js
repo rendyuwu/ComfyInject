@@ -4,6 +4,7 @@ import { saveImageLocally } from "./save.js";
 import { enqueue, queueDepth } from "./queue.js";
 import { fetchWithTimeout, isTimeoutError, requestTimeoutMs } from "./http.js";
 import { substituteTrimmed } from "./macros.js";
+import { readDirectorPinsFor } from "./prompter/notes.js";
 
 const EXTENSION_FOLDER = `scripts/extensions/third-party/ComfyInject`;
 
@@ -208,17 +209,28 @@ export function generateImage(params) {
 async function runGeneration({ prompt, ar, shot, seed, messageIndex, bypassSeedLock = false, prefix = "" }) {
     const settings = getSettings();
 
-    // Resolve resolution — use locked resolution if enabled, otherwise use the AR token
-    const resolution = settings.resolution_lock_enabled
-        ? settings.resolution_lock
-        : settings.resolutions[ar];
+    // The chat's own director note wins over the global locks: it is the newer,
+    // narrower statement, and it is the only reason "landscape from now on" can
+    // hold for the marker path and the retry button as well as the prompter.
+    // Read here, at send time, so a pin applies to every path through this one
+    // function rather than to the dedicated path only.
+    const pinned = readDirectorPinsFor(messageIndex);
+    const pinAr = pinned.arPin && settings.resolutions?.[pinned.arPin] ? pinned.arPin : "";
+    const pinShot = pinned.shotPin && settings.shot_tags?.[pinned.shotPin] !== undefined ? pinned.shotPin : "";
+
+    // Resolve resolution — a chat pin first, then the global lock, then the AR token
+    const resolution = pinAr
+        ? settings.resolutions[pinAr]
+        : settings.resolution_lock_enabled
+            ? settings.resolution_lock
+            : settings.resolutions[ar];
 
     if (!resolution) {
         throw new Error(`[ComfyInject] Unknown AR token: ${ar}`);
     }
 
-    // Prepend shot tags to the positive prompt — use locked shot if enabled, otherwise use the LLM's token
-    const effectiveShot = settings.shot_lock_enabled ? settings.shot_lock : shot;
+    // Prepend shot tags to the positive prompt — chat pin, then lock, then the LLM's token
+    const effectiveShot = pinShot || (settings.shot_lock_enabled ? settings.shot_lock : shot);
     const shotTag = settings.shot_tags?.[effectiveShot] ?? "";
     // Macros are expanded here, not on save: these are the user's own strings, so
     // {{char}} in Prepend Prompt has to mean whoever the chat is about right now.
@@ -277,9 +289,10 @@ async function runGeneration({ prompt, ar, shot, seed, messageIndex, bypassSeedL
         prompt,
         promptId,
         filename,
-        // Effective values — what was actually sent to ComfyUI
-        effectiveAr: settings.resolution_lock_enabled ? "LOCKED" : ar,
-        effectiveShot: settings.shot_lock_enabled ? "LOCKED" : shot,
+        // Effective values — what was actually sent to ComfyUI. A chat pin is
+        // reported as its own token: "LOCKED" would hide which frame shape won.
+        effectiveAr: pinAr || (settings.resolution_lock_enabled ? "LOCKED" : ar),
+        effectiveShot: pinShot || (settings.shot_lock_enabled ? "LOCKED" : shot),
         resolution: { width: resolution.width, height: resolution.height },
         shotTags: shotTag,
     };
