@@ -461,6 +461,24 @@ function directAuthHeaders(settings) {
 }
 
 /**
+ * Merges header objects under lowercase names. SillyTavern's `getRequestHeaders`
+ * spells `Content-Type` and ours does not; two spellings of one header reach
+ * fetch as one combined value, which body parsers reject — and ST's own CORS
+ * proxy then forwards an empty body.
+ * @param {...(Record<string, any> | null | undefined)} sources
+ * @returns {Record<string, string>}
+ */
+function mergeHeaders(...sources) {
+    const merged = {};
+    for (const source of sources) {
+        for (const [name, value] of Object.entries(source || {})) {
+            merged[name.toLowerCase()] = value;
+        }
+    }
+    return merged;
+}
+
+/**
  * Resolves the fetch target and headers for the current CORS-proxy setting.
  * @param {string} endpoint
  * @param {Record<string, any>} settings
@@ -478,8 +496,9 @@ function directRequestTarget(endpoint, settings) {
     return {
         useProxy,
         target: `/proxy/${endpoint}`,
-        // SillyTavern's CSRF token comes with the proxy headers; ours win on a clash.
-        headers: { ...(ctx().getRequestHeaders?.() || {}), ...headers },
+        // SillyTavern's CSRF token comes with the proxy headers; ours win on a
+        // clash, and lowercase keys keep one header from arriving twice.
+        headers: mergeHeaders(ctx().getRequestHeaders?.(), headers),
     };
 }
 
@@ -496,7 +515,7 @@ async function directExchange(endpoint, settings, init, timeoutMs) {
     const { useProxy, target, headers } = directRequestTarget(endpoint, settings);
     let response;
     try {
-        response = await fetchWithTimeout(target, { ...init, headers: { ...headers, ...init.headers } }, timeoutMs);
+        response = await fetchWithTimeout(target, { ...init, headers: mergeHeaders(headers, init.headers) }, timeoutMs);
     } catch (err) {
         if (init.signal?.aborted || err?.name === "TimeoutError") throw err;
         const corsHint = useProxy
