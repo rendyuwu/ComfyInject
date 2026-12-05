@@ -48,7 +48,7 @@ index.js
   import outbound → registers globalThis.comfyInjectInterceptor
 ```
 
-`trigger_mode` is `"marker" | "dedicated" | "both"`. In `both` mode, registration order is load-bearing: SillyTavern's event emitter awaits `CHARACTER_MESSAGE_RENDERED` listeners in registration order, so the marker path runs first and the prompter stands down on a message that already has an image. **Do not reorder the `init*` calls in `index.js`.**
+`trigger_mode` is `"marker" | "dedicated" | "both"`. Registration order is load-bearing: the marker listener publishes its per-message job under `send_date` before the prompter listener runs, and in `both` mode the prompter waits for that job — in its own background queue, never inside ST's event emit — before standing down on a message that already has an image. Neither render listener awaits its work: ST awaits listeners inside `Generate`, and on the non-streaming path that await is what keeps `is_send_press` true until every image is done. **Do not reorder the `init*` calls in `index.js`.**
 
 ### Shared pipeline (both paths)
 

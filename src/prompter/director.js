@@ -16,8 +16,10 @@
 // the outbound rewrite and the cleanup registry all keep working untouched.
 //
 // Concurrency rules, deliberately stricter than the reference extensions:
-// one prompter request at a time, event re-entry is dropped rather than
-// cancelling the request in flight, and CHAT_CHANGED aborts and resets.
+// the event listener returns immediately and the request runs in the background,
+// so the composer stays usable; one prompter request runs at a time and a
+// message rendered mid-run is queued rather than dropped; CHAT_CHANGED aborts
+// the request and clears the queue.
 
 import { MODULE_NAME } from "../../settings.js";
 import { generateImage } from "../comfy.js";
@@ -26,6 +28,7 @@ import {
     appendImageToMessage,
     countComfyImages,
     findIndexBySendDate,
+    markerJobFor,
     persistMessageImages,
     PROMPTER_RETRY_CLASS,
     renderMessageWithSuffix,
@@ -52,11 +55,53 @@ const DIRECT_ICON_CLASS = "fa-wand-magic-sparkles";
 const DIRECT_NOTES_CLASS = "comfyinject-direct-notes";
 const NOTES_ICON_CLASS = "fa-pen-to-square";
 
-// One request at a time. Event re-entry is dropped; the manual button reports
-// that it is busy rather than killing work in progress.
+// One request at a time. A message rendered while one is in flight is queued
+// rather than dropped: the composer is no longer blocked by the event, so two
+// bot turns can legitimately overlap with the prompter. The manual button
+// reports busy instead of killing work in progress.
 let inFlight = false;
+let draining = false;
+let epoch = 0;
+/** @type {Array<() => Promise<void>>} */
+const pending = [];
 /** @type {AbortController | null} */
 let controller = null;
+
+/** True while a prompter request is running or waiting in the queue. */
+function busy() {
+    return inFlight || draining || pending.length > 0;
+}
+
+/**
+ * Adds a background task to the prompter queue and starts the drain if idle.
+ * @param {() => Promise<void>} work
+ */
+function enqueueDirector(work) {
+    pending.push(work);
+    void drainDirector();
+}
+
+/** Runs queued tasks one at a time. A task that throws does not stall the rest. */
+async function drainDirector() {
+    if (draining) return;
+    draining = true;
+    const drainEpoch = epoch;
+    try {
+        while (drainEpoch === epoch && pending.length) {
+            const work = pending.shift();
+            try {
+                await work();
+            } catch (err) {
+                console.error("[ComfyInject] Background prompter task failed:", err);
+            }
+        }
+    } finally {
+        // Only the drain that owns the current epoch clears the flag. After a
+        // chat change the old drain is still unwinding its job (ComfyUI cannot
+        // be aborted); the new chat must not be queued behind it.
+        if (drainEpoch === epoch) draining = false;
+    }
+}
 
 // The previous request's stable block, so the debug log can say whether the
 // cached prefix survived. Tracked here rather than in the builder because the
@@ -148,9 +193,14 @@ async function runDirector(messageIndex, { manual }) {
 
     const sendDate = message.send_date;
 
+    // A run that a chat change aborted can still be unwinding a ComfyUI job
+    // while the next chat's run is already going. Keep the composer state
+    // owned by the run that set it, so the old `finally` cannot clear the new
+    // run's controller or in-flight flag.
+    const runController = new AbortController();
     inFlight = true;
-    controller = new AbortController();
-    const signal = controller.signal;
+    controller = runController;
+    const signal = runController.signal;
 
     try {
         // A credit/backend outage also fails the one-time seeding pass, which
@@ -308,8 +358,10 @@ async function runDirector(messageIndex, { manual }) {
         const drawn = frameDirections.filter(direction => landedSlots.has(direction.slot));
         if (drawn.length && !signal.aborted) recordFrameDirections(drawn);
     } finally {
-        inFlight = false;
-        controller = null;
+        if (controller === runController) {
+            inFlight = false;
+            controller = null;
+        }
         // persistMessageImages() re-renders the message, which drops the hover-row
         // wand this module injects; without this the button is gone until the next
         // unrelated render. The body retry is re-injected by src/dom.js instead.
@@ -460,16 +512,60 @@ async function generateAndAppend({ sendDate, fallbackIndex, images, reason, sign
 }
 
 /**
+ * Starts the prompter for one rendered message as a background task.
+ *
+ * Called from a synchronous listener, so it never awaits: ST awaits its event
+ * listeners inside `Generate`, and on the non-streaming path that await is what
+ * keeps `is_send_press` true until the whole prompter + ComfyUI pipeline is
+ * done. In "both" mode the marker path has already started its own job under
+ * this send_date; waiting for it here (not in the emit) preserves the rule that
+ * a marker image wins, without holding ST's generation open.
+ * @param {string} sendDate
+ */
+function scheduleAutoDirector(sendDate) {
+    const runEpoch = epoch;
+
+    enqueueDirector(async () => {
+        const markerJob = markerJobFor(sendDate);
+        if (markerJob) {
+            try {
+                await markerJob;
+            } catch {
+                // dom.js logs its own failure; the message text is the source of truth.
+            }
+        }
+        if (runEpoch !== epoch) return;
+        // Settings can change while a task waits in the queue.
+        if (!dedicatedEnabled() || !getSettings()?.prompter_auto) return;
+
+        const index = findIndexBySendDate(sendDate);
+        if (index === -1) return;
+        const message = ctx().chat?.[index];
+        if (!message || message.is_user || message.is_system) return;
+        if (!String(message.mes ?? "").trim()) return;
+
+        // Checked now as well as in the listener: the marker path may have
+        // written an image or a failure placeholder while this task waited.
+        if (countComfyImages(message.mes) > 0 || countFailedTags(message.mes) > 0 || countPrompterFailedTags(message.mes) > 0) {
+            debugLog("skipping: the message already has an image, failed image or failed prompter", index);
+            return;
+        }
+
+        await runDirector(index, { manual: false });
+    });
+}
+
+/**
  * CHARACTER_MESSAGE_RENDERED handler.
  *
- * In both mode the marker path has already run by the time this fires — ST's
- * event emitter awaits listeners in registration order — so an image already in
- * the message means the roleplay model emitted a marker and this run stands down.
+ * Synchronous on purpose: it must return before the prompter runs. The actual
+ * work is queued, and in both mode the dedicated task waits for the marker
+ * path's job before deciding the message is unillustrated.
  * @param {number} index
  * @param {string} [type] - ST's own reason for the render, second argument of the
  * event. "first_message" is the greeting.
  */
-async function onCharacterMessage(index, type) {
+function onCharacterMessage(index, type) {
     if (!dedicatedEnabled()) return;
     if (!getSettings()?.prompter_auto) return;
 
@@ -478,8 +574,8 @@ async function onCharacterMessage(index, type) {
     // it on every open of a chat that still holds nothing else (script.js:7643's
     // `chat.length === 1` branch, and again on a greeting swipe at script.js:9859).
     // Illustrating it spends a prompter call and an image before the story has a
-    // first beat to illustrate. The per-message button still works on it, which is
-    // the whole difference between "never" and "not on its own".
+    // first beat to illustrate. The per-message button still works on it, which
+    // is the whole difference between "never" and "not on its own".
     if (type === "first_message") {
         debugLog("skipping: the greeting is not a turn", index);
         return;
@@ -494,18 +590,14 @@ async function onCharacterMessage(index, type) {
     // to get the picture than a second LLM call that would invent a new prompt.
     // A prompter-failure placeholder counts too: a re-render of that message must
     // not quietly spend another LLM call on it, and its own Retry is that call's
-    // deliberate trigger.
+    // deliberate trigger. In both mode the marker path has not written its result
+    // yet, so the queued task checks again after waiting for it.
     if (countComfyImages(message.mes) > 0 || countFailedTags(message.mes) > 0 || countPrompterFailedTags(message.mes) > 0) {
         debugLog("skipping: the message already has an image, failed image or failed prompter", index);
         return;
     }
 
-    if (inFlight) {
-        debugLog("skipping: a prompter request is already in flight", index);
-        return;
-    }
-
-    await runDirector(index, { manual: false });
+    scheduleAutoDirector(message.send_date);
 }
 
 /**
@@ -513,6 +605,12 @@ async function onCharacterMessage(index, type) {
  * drop the state, then re-mount the manual buttons for the new chat.
  */
 function onChatChanged() {
+    // Queued work belongs to the old chat. Bump the epoch so a task already
+    // waiting on a marker job drops out, and empty the queue so nothing starts.
+    epoch++;
+    pending.length = 0;
+    draining = false;
+
     if (controller) {
         controller.abort(new DOMException("Chat changed", "AbortError"));
         controller = null;
@@ -631,7 +729,7 @@ async function onDirectClick(event) {
             sendDate,
             allowGenerateNow: true,
             onGenerateNow: async () => {
-                if (inFlight) {
+                if (busy()) {
                     toastr.info("The prompter is already working on a message.", "ComfyInject");
                     return;
                 }
@@ -643,7 +741,7 @@ async function onDirectClick(event) {
         return;
     }
 
-    if (inFlight) {
+    if (busy()) {
         toastr.info("The prompter is already working on a message.", "ComfyInject");
         return;
     }
@@ -682,9 +780,10 @@ async function onDirectClick(event) {
 
 /**
  * Registers the dedicated path's listeners.
- * Must be called after initDom(): ST's event emitter awaits listeners in
- * registration order, which is what gives the marker path first refusal on a new
- * message in both mode.
+ * Must be called after initDom(): the marker listener publishes its per-message
+ * job under the send_date before this listener runs, and the queued dedicated
+ * task is what waits for it in "both" mode. The wait must not happen inside
+ * ST's event emit, so both listeners return immediately.
  */
 export function initDirector() {
     const { eventSource, event_types } = ctx();

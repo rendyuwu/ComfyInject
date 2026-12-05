@@ -70,8 +70,10 @@ function migrateSeedSystemPrompt(saved) {
     initLightbox();
     await initUI();
     initDom();
-    // After initDom: ST's event emitter awaits listeners in registration order,
-    // so the marker path gets first refusal on a new message in "both" mode.
+    // After initDom: the marker listener must register first so it can publish
+    // the marker job this path waits on in "both" mode. Neither listener awaits
+    // its work inside the emit, so registration order is now about visibility
+    // rather than about holding ST's generation open.
     initDirector();
     initCleanup();
 

@@ -7,6 +7,21 @@ import { buildFailedTag, parseFailedTags, replaceFailedTags } from "./failtag.js
 import { registryPromptPrefix } from "./prompter/appearance.js";
 import { MODULE_NAME } from "../settings.js";
 
+// In-flight marker work, keyed by send_date. The dedicated path awaits this job
+// in its own background task to decide whether a message already has an image;
+// it must never await it inside ST's event emit (see initDom below).
+/** @type {Map<string, Promise<{repairedCount: number, totalCount: number}>>} */
+const markerJobs = new Map();
+
+/**
+ * The marker job currently running for a message, or null when there is none.
+ * @param {string} sendDate
+ * @returns {Promise<{repairedCount: number, totalCount: number}> | null}
+ */
+export function markerJobFor(sendDate) {
+    return markerJobs.get(sendDate) ?? null;
+}
+
 /**
  * Counts the ComfyInject images already present in a message's text.
  * @param {string} text - A message's mes field
@@ -419,6 +434,7 @@ export async function persistMessageImages(index, message, entries, { appendMeta
  */
 async function processMessage(index, options = {}) {
     const context = SillyTavern.getContext();
+    const chatId = context.getCurrentChatId?.() ?? null;
     const message = context.chat[index];
     const { updateMessageBlock } = SillyTavern.getContext();
     const { suppressRepairNotifications = false } = options;
@@ -458,6 +474,20 @@ async function processMessage(index, options = {}) {
     const results = await processAllImageMarkers(message.mes, index);
 
     if (results.length === 0) return { repairedCount: 0, totalCount: 0 };
+
+    // The chat can move while ComfyUI works. A new turn appends (this index
+    // stays valid), but a deletion above or a swipe/edit of this message would
+    // make the results belong to text that no longer exists, and switching
+    // chats would make them belong to another chat entirely. Re-resolve and
+    // drop them rather than stamp the images onto whatever now sits at the old
+    // index. This listener no longer holds ST's emit, so it has to check.
+    const currentIndex = findIndexBySendDate(message.send_date);
+    if ((SillyTavern.getContext().getCurrentChatId?.() ?? null) !== chatId
+        || currentIndex === -1
+        || message.mes !== originalMes) {
+        console.warn("[ComfyInject] The message changed while its images were generating; discarding the result");
+        return { repairedCount: 0, totalCount: 0 };
+    }
 
     // Replace each marker with either a generated image or a structured error state.
     // Only successful generations should be saved into metadata.
@@ -578,7 +608,7 @@ async function processMessage(index, options = {}) {
 
     // Re-render, re-add retry buttons, write metadata keyed by send_date, save.
     // Shared with the dedicated prompter path so the two cannot drift.
-    await persistMessageImages(index, message, metadataArray);
+    await persistMessageImages(currentIndex, message, metadataArray);
 
     if (!suppressRepairNotifications) {
         maybeShowGroupedRepairToast(repairedCount, results.length);
@@ -886,9 +916,24 @@ async function retryFailedImage(sendDate, failIndex) {
 export function initDom() {
     const { eventSource, event_types } = SillyTavern.getContext();
 
-    // Process new bot messages as they are rendered
-    eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, async (index) => {
-        await processMessage(index);
+    // Process new bot messages as they are rendered.
+    //
+    // The listener must not await the work. ST's emitter awaits listeners one by
+    // one inside `Generate`, and on the non-streaming path that await is what
+    // keeps `is_send_press` true until every image is done. Start the job and
+    // publish it for the dedicated path in "both" mode, which awaits it in its
+    // own background task instead.
+    eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (index) => {
+        const message = SillyTavern.getContext().chat?.[index];
+        const sendDate = message?.send_date;
+        if (!sendDate) return;
+
+        const job = processMessage(index)
+            .catch(err => console.error("[ComfyInject] Marker path failed:", err))
+            .finally(() => {
+                if (markerJobs.get(sendDate) === job) markerJobs.delete(sendDate);
+            });
+        markerJobs.set(sendDate, job);
     });
 
     // Re-scan when chat changes
