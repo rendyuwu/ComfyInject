@@ -268,12 +268,20 @@
 
                     <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
                         <label for="comfyinject_prompter_direct_model">Model</label>
-                        <input id="comfyinject_prompter_direct_model" type="text" class="text_pole" placeholder="model id" />
+                        <input id="comfyinject_prompter_direct_model" type="text" class="text_pole" placeholder="model id" list="comfyinject_prompter_direct_models" />
                     </div>
+                    <datalist id="comfyinject_prompter_direct_models"></datalist>
 
                     <div class="flex-container flexGap5 alignItemsCenter comfyinject-row">
                         <label for="comfyinject_prompter_direct_key">API Key</label>
                         <input id="comfyinject_prompter_direct_key" type="password" class="text_pole" autocomplete="off" />
+                    </div>
+
+                    <div class="flex-container flexGap5 comfyinject-row">
+                        <div id="comfyinject_prompter_direct_models_btn" class="menu_button menu_button_icon" title="Calls the endpoint's model list. A 401 means the key was rejected, and no tokens are spent.">
+                            <i class="fa-solid fa-list"></i>
+                            <span>Check key &amp; load models</span>
+                        </div>
                     </div>
 
                     <label class="checkbox_label" for="comfyinject_prompter_direct_cors_proxy">

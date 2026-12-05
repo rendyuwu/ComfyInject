@@ -410,6 +410,126 @@ function directMessagesUrl(base) {
 }
 
 /**
+ * The sibling endpoint that lists models. Accepts the same three URL forms.
+ * @param {string} base
+ * @returns {string}
+ */
+function directModelsUrl(base) {
+    const trimmed = String(base || "").trim().replace(/\/+$/, "");
+    if (!trimmed) return "";
+    if (/\/v1\/messages$/.test(trimmed)) return trimmed.replace(/\/messages$/, "/models");
+    if (/\/v1$/.test(trimmed)) return `${trimmed}/models`;
+    return `${trimmed}/v1/models`;
+}
+
+/**
+ * Validates the normalised endpoint. The error names the problem in the panel's
+ * own words, because this is reached from buttons as well as from a run.
+ * @param {string} endpoint
+ * @returns {URL}
+ */
+function parsedDirectUrl(endpoint) {
+    if (!endpoint) {
+        throw new Error("Direct prompter endpoint URL is not configured. Set it in Dedicated Prompter → Anthropic-compatible.");
+    }
+    let parsed;
+    try {
+        parsed = new URL(endpoint);
+    } catch (err) {
+        throw new Error(`Direct prompter endpoint URL is not a valid HTTP(S) URL: ${endpoint}`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`Direct prompter endpoint URL is not a valid HTTP(S) URL: ${endpoint}`);
+    }
+    return parsed;
+}
+
+/**
+ * Headers every direct request needs. The key is added only when present: a
+ * local gateway may need no credential at all.
+ * @param {Record<string, any>} settings
+ * @returns {Record<string, string>}
+ */
+function directAuthHeaders(settings) {
+    const headers = { "anthropic-version": ANTHROPIC_VERSION };
+    const key = String(settings.prompter_direct_key || "").trim();
+    if (key) {
+        if (settings.prompter_direct_auth === "bearer") headers.authorization = `Bearer ${key}`;
+        else headers["x-api-key"] = key;
+    }
+    return headers;
+}
+
+/**
+ * Resolves the fetch target and headers for the current CORS-proxy setting.
+ * @param {string} endpoint
+ * @param {Record<string, any>} settings
+ * @returns {{useProxy: boolean, target: string, headers: Record<string, string>}}
+ */
+function directRequestTarget(endpoint, settings) {
+    const useProxy = !!settings.prompter_direct_cors_proxy;
+    const headers = directAuthHeaders(settings);
+    if (!useProxy) {
+        // Anthropic refuses browser calls without this header. Through the proxy
+        // the request is server-side, so the header would not apply.
+        headers["anthropic-dangerous-direct-browser-access"] = "true";
+        return { useProxy, target: endpoint, headers };
+    }
+    return {
+        useProxy,
+        target: `/proxy/${endpoint}`,
+        // SillyTavern's CSRF token comes with the proxy headers; ours win on a clash.
+        headers: { ...(ctx().getRequestHeaders?.() || {}), ...headers },
+    };
+}
+
+/**
+ * Sends one direct request and reads its body once. Network failures name the
+ * endpoint and, without the proxy, point at the CORS setting.
+ * @param {string} endpoint
+ * @param {Record<string, any>} settings
+ * @param {RequestInit} init
+ * @param {number} timeoutMs
+ * @returns {Promise<{response: Response, raw: string, data: any, useProxy: boolean}>}
+ */
+async function directExchange(endpoint, settings, init, timeoutMs) {
+    const { useProxy, target, headers } = directRequestTarget(endpoint, settings);
+    let response;
+    try {
+        response = await fetchWithTimeout(target, { ...init, headers: { ...headers, ...init.headers } }, timeoutMs);
+    } catch (err) {
+        if (init.signal?.aborted || err?.name === "TimeoutError") throw err;
+        const corsHint = useProxy
+            ? ""
+            : ". If this is a local or third-party gateway that blocks browser CORS, enable the CORS proxy option.";
+        throw new Error(`Could not reach the direct prompter endpoint ${endpoint}: ${err?.message || err}${corsHint}`);
+    }
+
+    const raw = await response.text().catch(() => "");
+    let data = null;
+    try {
+        data = JSON.parse(raw);
+    } catch (err) {
+        data = null;
+    }
+    return { response, raw, data, useProxy };
+}
+
+/**
+ * The body of a failed direct response, collapsed to one short line.
+ * @param {Response} response
+ * @param {any} data
+ * @param {string} raw
+ * @returns {string}
+ */
+function directErrorDetail(response, data, raw) {
+    return String(data?.error?.message || data?.message || raw || response.statusText || "no response body")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 300);
+}
+
+/**
  * Anthropic takes the system prompt as a top-level field and only user/assistant
  * turns in `messages`. The caller's withUserTurn() already guarantees a user turn.
  * @param {Message[]} messages
@@ -448,56 +568,20 @@ async function sendViaDirect({ messages, signal, timeoutMs, maxTokens }) {
     const settings = getSettings();
 
     const endpoint = directMessagesUrl(settings.prompter_direct_url);
-    if (!endpoint) {
-        throw new Error("Direct prompter endpoint URL is not configured. Set it in Dedicated Prompter → Anthropic-compatible.");
-    }
-
-    let parsedUrl;
-    try {
-        parsedUrl = new URL(endpoint);
-    } catch (err) {
-        throw new Error(`Direct prompter endpoint URL is not a valid HTTP(S) URL: ${endpoint}`);
-    }
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-        throw new Error(`Direct prompter endpoint URL is not a valid HTTP(S) URL: ${endpoint}`);
-    }
+    const parsedUrl = parsedDirectUrl(endpoint);
 
     const model = String(settings.prompter_direct_model || "").trim();
     if (!model) {
         throw new Error("Direct prompter model is not configured. Set it in Dedicated Prompter → Anthropic-compatible.");
     }
 
-    // Empty is valid: a local gateway may need no credential at all.
-    const key = String(settings.prompter_direct_key || "").trim();
     const { system, messages: turns } = toAnthropicMessages(messages);
 
     // Deliberately no cache_control: see the function comment.
     const body = { model, max_tokens: maxTokens, messages: turns };
     if (system) body.system = system;
 
-    const requestHeaders = {
-        "content-type": "application/json",
-        "anthropic-version": ANTHROPIC_VERSION,
-    };
-    if (key) {
-        if (settings.prompter_direct_auth === "bearer") requestHeaders.authorization = `Bearer ${key}`;
-        else requestHeaders["x-api-key"] = key;
-    }
-
     const useProxy = !!settings.prompter_direct_cors_proxy;
-    if (!useProxy) {
-        // Anthropic refuses browser calls without this header. Through the proxy
-        // the request is server-side, so the header would not apply.
-        requestHeaders["anthropic-dangerous-direct-browser-access"] = "true";
-    }
-
-    let target = endpoint;
-    let headers = requestHeaders;
-    if (useProxy) {
-        target = `/proxy/${endpoint}`;
-        // SillyTavern's CSRF token comes with the proxy headers; ours win on a clash.
-        headers = { ...(ctx().getRequestHeaders?.() || {}), ...requestHeaders };
-    }
 
     // Never log the key or any message text. Blank userinfo too: a gateway that
     // takes basic auth in the URL would otherwise leak the password to console.
@@ -513,39 +597,18 @@ async function sendViaDirect({ messages, signal, timeoutMs, maxTokens }) {
         turns: turns.map(turn => ({ role: turn.role, chars: turn.content.length })),
     });
 
-    let response;
-    try {
-        response = await fetchWithTimeout(target, {
-            method: "POST",
-            headers,
-            body: JSON.stringify(body),
-            signal,
-        }, timeoutMs);
-    } catch (err) {
-        if (signal?.aborted || err?.name === "TimeoutError") throw err;
-        const corsHint = useProxy
-            ? ""
-            : ". If this is a local or third-party gateway that blocks browser CORS, enable the CORS proxy option.";
-        throw new Error(`Could not reach the direct prompter endpoint ${endpoint}: ${err?.message || err}${corsHint}`);
-    }
-
-    const raw = await response.text().catch(() => "");
-    let data = null;
-    try {
-        data = JSON.parse(raw);
-    } catch (err) {
-        data = null;
-    }
+    const { response, raw, data } = await directExchange(endpoint, settings, {
+        method: "POST",
+        body: JSON.stringify(body),
+        signal,
+        headers: { "content-type": "application/json" },
+    }, timeoutMs);
 
     if (!response.ok) {
-        const detail = String(data?.error?.message || data?.message || raw || response.statusText || "no response body")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 300);
         const proxyHint = useProxy && response.status === 404
             ? " If the CORS proxy is disabled, set enableCorsProxy: true in SillyTavern's config.yaml."
             : "";
-        throw new Error(`Direct prompter request failed (${response.status}): ${detail}${proxyHint}`);
+        throw new Error(`Direct prompter request failed (${response.status}): ${directErrorDetail(response, data, raw)}${proxyHint}`);
     }
 
     if (!data || typeof data !== "object") {
@@ -562,6 +625,42 @@ async function sendViaDirect({ messages, signal, timeoutMs, maxTokens }) {
     }
 
     return { payload: text, structured: "json" };
+}
+
+/**
+ * Calls GET /v1/models on the configured direct endpoint. This both proves the
+ * key is accepted — an invalid key answers 401 before any token is spent — and
+ * supplies the panel's model dropdown from the endpoint itself.
+ * @returns {Promise<string[]>} Model ids in the endpoint's order
+ */
+export async function fetchDirectModels() {
+    const settings = getSettings();
+    const endpoint = directModelsUrl(settings.prompter_direct_url);
+    parsedDirectUrl(endpoint);
+
+    const timeoutMs = Math.max(1000, Number(settings.prompter_timeout_ms) || 60000);
+    const { response, raw, data, useProxy } = await directExchange(endpoint, settings, { method: "GET" }, timeoutMs);
+
+    if (!response.ok) {
+        const proxyHint = useProxy && response.status === 404
+            ? " If the CORS proxy is disabled, set enableCorsProxy: true in SillyTavern's config.yaml."
+            : "";
+        const detail = directErrorDetail(response, data, raw);
+        throw new Error(
+            response.status === 401 || response.status === 403
+                ? `The endpoint rejected the API key (${response.status}): ${detail}`
+                : `Direct prompter request failed (${response.status}): ${detail}${proxyHint}`
+        );
+    }
+
+    const items = Array.isArray(data?.data) ? data.data : null;
+    if (!items) {
+        throw new Error(`Direct prompter returned no model list: ${raw.slice(0, 300) || "empty body"}`);
+    }
+
+    return items
+        .map(item => item?.id)
+        .filter(id => typeof id === "string" && id);
 }
 
 /**

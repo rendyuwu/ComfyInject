@@ -158,6 +158,10 @@ export const defaultSettings = Object.freeze({
     prompter_direct_key: "",
     prompter_direct_cors_proxy: false,
 
+    // Ids cached from the last successful key check, for the model dropdown.
+    // Display convenience only; no request reads this.
+    prompter_direct_models: [],
+
     // Optional completion preset override. Empty = use the profile's own preset.
     prompter_preset: "",
 

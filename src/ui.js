@@ -22,7 +22,7 @@ import { DEFAULT_REQUEST_TIMEOUT_MS, fetchWithTimeout, requestTimeoutMs } from "
 import { openContextPreview, openPrompterTest } from "./prompter/preview.js";
 import { escapeHtml, injectStyle } from "./prompter/overlay.js";
 import { openAppearanceEditor } from "./prompter/appearance-ui.js";
-import { getPrefillStatus, resetTransportState } from "./prompter/llm.js";
+import { fetchDirectModels, getPrefillStatus, resetTransportState } from "./prompter/llm.js";
 import { addDirectButtons } from "./prompter/director.js";
 import {
     loadPrompterSettingsFile,
@@ -432,6 +432,21 @@ function populatePrompterPresets() {
 }
 
 /**
+ * Fills the model datalist from the ids the last key check fetched. A datalist
+ * is the dropdown: it lists the endpoint's own ids and still accepts one typed
+ * by hand, which some gateways need.
+ */
+function populateDirectModels() {
+    const list = $("#comfyinject_prompter_direct_models");
+    if (!list.length) return;
+    const models = Array.isArray(getSettings().prompter_direct_models)
+        ? getSettings().prompter_direct_models
+        : [];
+    list.empty();
+    for (const id of models) list.append(`<option value="${escapeHtml(id)}"></option>`);
+}
+
+/**
  * States whether a configured prefill would actually be sent. A setting that is
  * silently ignored reads as a broken field, so the panel says which it is.
  */
@@ -512,6 +527,7 @@ function populatePrompterUI() {
 
     populatePrompterProfiles();
     populatePrompterPresets();
+    populateDirectModels();
     updatePrefillNote();
     updateTransportUI();
 }
@@ -730,6 +746,29 @@ function wirePrompterEvents() {
     $("#comfyinject_prompter_preset").on("change", function () {
         getSettings().prompter_preset = $(this).val();
         saveSettings();
+    });
+
+    // Key check and model list. One GET /v1/models answers both: a rejected key
+    // answers 401 before a token is spent, and the body is the dropdown.
+    $("#comfyinject_prompter_direct_models_btn").on("click", async function () {
+        const button = $(this);
+        if (button.hasClass("disabled")) return;
+        button.addClass("disabled");
+        try {
+            const models = await fetchDirectModels();
+            getSettings().prompter_direct_models = models;
+            populateDirectModels();
+            saveSettings();
+            if (models.length) {
+                toastr.success(`Key accepted — ${models.length} model${models.length === 1 ? "" : "s"} available.`, "ComfyInject");
+            } else {
+                toastr.info("Key accepted, but the endpoint listed no models.", "ComfyInject");
+            }
+        } catch (err) {
+            toastr.error(err?.message || String(err), "ComfyInject");
+        } finally {
+            button.removeClass("disabled");
+        }
     });
 
     // Restore-default buttons, one per editable prompt string
